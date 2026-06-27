@@ -1,0 +1,152 @@
+version: "3.9"
+
+services:
+  nginx:
+    image: nginx:1.25-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    command: >
+      sh -c '
+      echo "server {
+        listen 80;
+        server_name localhost;
+        location /api/ {
+            proxy_pass http://backend:8000/;
+            proxy_set_header Host \$$host;
+            proxy_set_header X-Real-IP \$$remote_addr;
+            proxy_set_header X-Forwarded-For \$$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto \$$scheme;
+        }
+        location / {
+            proxy_pass http://frontend:80;
+            proxy_set_header Host \$$host;
+            proxy_set_header X-Real-IP \$$remote_addr;
+            proxy_set_header X-Forwarded-For \$$proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto \$$scheme;
+        }
+      }" > /etc/nginx/conf.d/default.conf && nginx -g "daemon off;"'
+    networks:
+      - aegisops_prod
+    depends_on:
+      - backend
+      - frontend
+
+  backend:
+    image: aegisops/backend:latest
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    networks:
+      - aegisops_prod
+    depends_on:
+      - postgres
+      - redis
+      - kafka
+      - milvus-standalone
+
+  frontend:
+    image: aegisops/frontend:latest
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    networks:
+      - aegisops_prod
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aegisops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_DB: ${POSTGRES_DB:-aegisops}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - aegisops_prod
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    networks:
+      - aegisops_prod
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    networks:
+      - aegisops_prod
+
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.5
+    restart: unless-stopped
+    environment:
+      - ETCD_AUTO_COMPACTION_MODE=revision
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_QUOTA_BACKEND_BYTES=4294967296
+      - ETCD_SNAPSHOT_COUNT=50000
+    volumes:
+      - etcd_data:/etcd
+    command: >
+      etcd -advertise-client-urls http://etcd:2379
+      -listen-client-urls http://0.0.0.0:2379
+      --data-dir /etcd
+    networks:
+      - aegisops_prod
+
+  milvus-standalone:
+    image: milvusdb/milvus:v2.3.3
+    restart: unless-stopped
+    command: >
+      milvus run standalone
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+    volumes:
+      - milvus_data:/var/lib/milvus
+    networks:
+      - aegisops_prod
+    depends_on:
+      - etcd
+      - minio
+
+  minio:
+    image: minio/minio:RELEASE.2024-01-11T07-43-57Z
+    restart: unless-stopped
+    environment:
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
+    command: minio server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - aegisops_prod
+
+volumes:
+  postgres_data:
+  redis_data:
+  kafka_data:
+  etcd_data:
+  milvus_data:
+  minio_data:
+
+networks:
+  aegisops_prod:
+    driver: bridge
